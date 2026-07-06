@@ -74,6 +74,11 @@
 
   .check{display:flex;align-items:center;gap:9px;font-size:14px;cursor:pointer;user-select:none;padding:4px 0;}
   .check input{width:18px;height:18px;}
+  .itemrow{display:flex;gap:8px;align-items:center;margin-bottom:8px;}
+  .itemrow input:first-of-type{flex:2;}
+  .itemrow input:nth-of-type(2){flex:1;min-width:0;}
+  .subitems{display:flex;flex-wrap:wrap;gap:4px 8px;margin-top:5px;}
+  .subitems > span{font-size:11px;color:#4a505c;background:var(--chip);padding:2px 8px;border-radius:7px;font-variant-numeric:tabular-nums;}
 
   .grid2{display:grid;grid-template-columns:1fr 1fr;gap:10px;}
   .stat{background:var(--card);border-radius:14px;padding:14px;}
@@ -130,7 +135,7 @@ const DEFAULT = {
     methods:['하나카드','BC카드','카카오뱅크','토스','우리은행','국민은행','네이버페이'],
     categories:['식비','교통','생활','문화','의료','주거','기타'],
     incomeItems:['급여','배당금','이자수익','부수입'],
-    incomeSources:['하나은행','카카오뱅크','한국투자증권','현금'],
+    incomeSources:['현금'],
     transferItems:['저축','투자','여행경비','카드값'],
     installments:['일시불','2개월','3개월','4개월','5개월','6개월','12개월'],
   },
@@ -138,7 +143,17 @@ const DEFAULT = {
 };
 function load(){
   try{ const s=JSON.parse(localStorage.getItem(KEY)); if(!s) return structuredClone(DEFAULT);
-    return {...structuredClone(DEFAULT),...s, opts:{...DEFAULT.opts,...(s.opts||{})}, rate:{...DEFAULT.rate,...(s.rate||{})}};
+    const st={...structuredClone(DEFAULT),...s, opts:{...DEFAULT.opts,...(s.opts||{})}, rate:{...DEFAULT.rate,...(s.rate||{})}};
+    st.migrations=st.migrations||{};
+    if(!st.migrations.rmKIS){ // 입금처에서 한국투자증권 1회 제거
+      if(Array.isArray(st.opts.incomeSources)) st.opts.incomeSources=st.opts.incomeSources.filter(x=>x!=='한국투자증권');
+      st.migrations.rmKIS=true;
+    }
+    if(!st.migrations.rmBanks){ // 입금처에서 하나은행·카카오뱅크 1회 제거
+      if(Array.isArray(st.opts.incomeSources)) st.opts.incomeSources=st.opts.incomeSources.filter(x=>x!=='하나은행'&&x!=='카카오뱅크');
+      st.migrations.rmBanks=true;
+    }
+    return st;
   }catch(e){ return structuredClone(DEFAULT); }
 }
 
@@ -324,15 +339,35 @@ function ExpenseForm({state,save,date}){
   const [place,setPlace]=useState(''); const [amount,setAmount]=useState('');
   const [method,setMethod]=useState(state.opts.methods[0]);
   const [inst,setInst]=useState('일시불'); const [cat,setCat]=useState(state.opts.categories[0]);
-  const [rec,setRec]=useState(false);
-  const submit=()=>{ const amt=Number(amount); if(!place.trim()||!amt){alert('지출처와 금액을 입력하세요');return;}
-    addTx(save,{id:uid(),date,type:'expense',place:place.trim(),amount:amt,method,installment:inst,category:cat,isRecurring:rec});
-    setPlace('');setAmount('');setRec(false);
+  const [rec,setRec]=useState(false); const [items,setItems]=useState([]);
+  const hasItems = items.length>0;
+  const itemsTotal = items.reduce((a,b)=>a+(Number(b.amount)||0),0);
+  const addItem=()=>setItems([...items,{name:'',amount:''}]);
+  const updItem=(i,k,v)=>setItems(items.map((it,idx)=>idx===i?{...it,[k]:v}:it));
+  const rmItem=i=>setItems(items.filter((_,idx)=>idx!==i));
+  const submit=()=>{
+    const amt = hasItems? itemsTotal : Number(amount);
+    if(!place.trim()||!amt){alert('지출처와 금액을 입력하세요');return;}
+    const its = hasItems
+      ? items.filter(it=>it.name.trim()||Number(it.amount)).map(it=>({name:it.name.trim()||'품목',amount:Number(it.amount)||0}))
+      : null;
+    addTx(save,{id:uid(),date,type:'expense',place:place.trim(),amount:amt,method,installment:inst,category:cat,isRecurring:rec,items:(its&&its.length)?its:undefined});
+    setPlace('');setAmount('');setRec(false);setItems([]);
   };
   return <div>
     <div className="card">
-      <div className="field"><label>지출처</label><input value={place} onChange={e=>setPlace(e.target.value)} placeholder="예: 스타벅스"/></div>
-      <div className="field"><label>금액(원)</label><input type="number" inputMode="numeric" value={amount} onChange={e=>setAmount(e.target.value)} placeholder="0"/></div>
+      <div className="field"><label>지출처</label><input value={place} onChange={e=>setPlace(e.target.value)} placeholder="예: 스타벅스, 이마트"/></div>
+      <div className="field"><label>금액(원)</label>
+        <input type="number" inputMode="numeric" value={hasItems?itemsTotal:amount} onChange={e=>setAmount(e.target.value)} placeholder="0" disabled={hasItems}/>
+        {hasItems && <div className="muted" style={{fontSize:12,marginTop:5}}>세부내역 합계로 자동 계산돼요</div>}
+      </div>
+      <div className="field"><label>세부내역 (선택 · 마트처럼 여러 품목 한 번에 결제할 때)</label>
+        {items.map((it,i)=><div key={i} className="itemrow">
+          <input placeholder="품목명" value={it.name} onChange={e=>updItem(i,'name',e.target.value)}/>
+          <input type="number" inputMode="numeric" placeholder="금액" value={it.amount} onChange={e=>updItem(i,'amount',e.target.value)}/>
+          <button className="del" onClick={()=>rmItem(i)}>✕</button></div>)}
+        <button className="btn ghost sm" onClick={addItem}>+ 품목 추가</button>
+      </div>
       <div className="field"><label>결제수단</label>
         <Chips options={state.opts.methods} value={method} onChange={setMethod} onAdd={v=>addOpt(state,save,'methods',v)}/></div>
       <div className="field"><label>할부</label>
@@ -343,7 +378,11 @@ function ExpenseForm({state,save,date}){
       <button className="btn red" style={{marginTop:8}} onClick={submit}>저장하기</button>
     </div>
     <DayList state={state} save={save} date={date} type="expense"
-      render={t=><><span className="nm">{t.place}</span><span className="mt">{t.method} · {t.category}{t.installment!=='일시불'?' · '+t.installment:''}{t.isRecurring?' · 🔁':''}</span></>}/>
+      render={t=><>
+        <span className="nm">{t.place}</span>
+        <span className="mt">{t.method} · {t.category}{t.installment!=='일시불'?' · '+t.installment:''}{t.isRecurring?' · 🔁':''}{t.items?' · 📋'+t.items.length+'개':''}</span>
+        {t.items && t.items.length>0 && <div className="subitems">{t.items.map((it,i)=><span key={i}>{it.name} {NUM(it.amount)}</span>)}</div>}
+      </>}/>
   </div>;
 }
 
